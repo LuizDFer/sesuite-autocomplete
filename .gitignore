@@ -1,0 +1,6 @@
+*.seform
+!tests/fixture.seform
+*.procx
+.env*
+__pycache__/
+node_modules/

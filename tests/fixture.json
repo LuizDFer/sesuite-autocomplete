@@ -1,0 +1,143 @@
+{
+  "export": {
+    "form": {
+      "formData": {
+        "rev_teste_001": {
+          "oid": "rev_teste_001",
+          "idform": "teste"
+        }
+      },
+      "oidentity": "ent_teste_001",
+      "entityList": {
+        "ent_teste_001": {
+          "idname": "teste"
+        }
+      },
+      "AttListData": {
+        "1": {
+          "oidattrmodel": "attr1",
+          "idname": "parecer"
+        },
+        "2": {
+          "oidattrmodel": "attr2",
+          "idname": "valor"
+        },
+        "3": {
+          "oidattrmodel": "attr3",
+          "idname": "flag"
+        }
+      },
+      "itemList": {
+        "g1": {
+          "idstruct": "fdCadastro",
+          "fgtype": "7",
+          "nmlabel": "fdCadastro"
+        },
+        "g2": {
+          "idstruct": "fdAnalise",
+          "fgtype": "7",
+          "nmlabel": "fdAnalise"
+        },
+        "f1": {
+          "idstruct": "txtParecer",
+          "fgtype": "3",
+          "nmlabel": "txtParecer",
+          "oidattributemodel": "attr1"
+        },
+        "f2": {
+          "idstruct": "txtValor",
+          "fgtype": "3",
+          "nmlabel": "txtValor",
+          "oidattributemodel": "attr2"
+        },
+        "f3": {
+          "idstruct": "chkFlag",
+          "fgtype": "2",
+          "nmlabel": "chkFlag",
+          "oidattributemodel": "attr3"
+        },
+        "b1": {
+          "idstruct": "btnOcultar",
+          "fgtype": "23",
+          "nmlabel": "btnOcultar"
+        },
+        "b2": {
+          "idstruct": "btnExibirPreenchidos",
+          "fgtype": "23",
+          "nmlabel": "btnExibirPreenchidos"
+        },
+        "b3": {
+          "idstruct": "btnDesabilitar",
+          "fgtype": "23",
+          "nmlabel": "btnDesabilitar"
+        }
+      },
+      "referenceList": {}
+    }
+  },
+  "designer": {
+    "revision": "rev_teste_001",
+    "entity": "ent_teste_001",
+    "items": [
+      {
+        "oid": "g1",
+        "cafeClass": "cafeItem",
+        "idstruct": "fdCadastro",
+        "fgtype": "7",
+        "nmlabel": "fdCadastro"
+      },
+      {
+        "oid": "g2",
+        "cafeClass": "cafeItem",
+        "idstruct": "fdAnalise",
+        "fgtype": "7",
+        "nmlabel": "fdAnalise"
+      },
+      {
+        "oid": "f1",
+        "cafeClass": "cafeItem",
+        "idstruct": "txtParecer",
+        "fgtype": "3",
+        "nmlabel": "txtParecer",
+        "oidattributemodel": "attr1"
+      },
+      {
+        "oid": "f2",
+        "cafeClass": "cafeItem",
+        "idstruct": "txtValor",
+        "fgtype": "3",
+        "nmlabel": "txtValor",
+        "oidattributemodel": "attr2"
+      },
+      {
+        "oid": "f3",
+        "cafeClass": "cafeItem",
+        "idstruct": "chkFlag",
+        "fgtype": "2",
+        "nmlabel": "chkFlag",
+        "oidattributemodel": "attr3"
+      },
+      {
+        "oid": "b1",
+        "cafeClass": "cafeItem",
+        "idstruct": "btnOcultar",
+        "fgtype": "23",
+        "nmlabel": "btnOcultar"
+      },
+      {
+        "oid": "b2",
+        "cafeClass": "cafeItem",
+        "idstruct": "btnExibirPreenchidos",
+        "fgtype": "23",
+        "nmlabel": "btnExibirPreenchidos"
+      },
+      {
+        "oid": "b3",
+        "cafeClass": "cafeItem",
+        "idstruct": "btnDesabilitar",
+        "fgtype": "23",
+        "nmlabel": "btnDesabilitar"
+      }
+    ]
+  }
+}
