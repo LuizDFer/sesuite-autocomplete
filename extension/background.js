@@ -5,13 +5,37 @@ const CACHE_MS = 20 * 60 * 1000;
 const COOLDOWN_MS = 60 * 1000;
 const MAX_CATALOGS = 8;
 const active = new Set();
+const inflight = new Map();
+const originBudget = new Map();
 
 const originPattern = url => "https://" + url.hostname + "/*";
 const registryId = host => "seauto-" + host.replace(/[^A-Za-z0-9_-]/g, "_") + "-" +
   [...host].reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) >>> 0, 0).toString(16);
 const cacheKey = (origin, revision) => "catalog:autocomplete:v1:" + origin + "|" + revision;
 
-// Permissões e ação manual
+// Permissão persistente por domínio
+async function registerHost(pattern) {
+  const url = new URL(pattern.replace(/\*$/, ""));
+  const id = registryId(url.hostname);
+  const config = {id, matches: [pattern], js: ["language.js", "autocomplete.js"],
+    allFrames: true, runAt: "document_idle", persistAcrossSessions: true};
+  const existing = await chrome.scripting.getRegisteredContentScripts({ids: [id]});
+  if (!existing.length) {
+    try { await chrome.scripting.registerContentScripts([config]); }
+    catch (error) { if (!(await chrome.scripting.getRegisteredContentScripts({ids: [id]})).length) throw error; }
+  }
+}
+
+async function restoreHosts() {
+  const {origins = []} = await chrome.permissions.getAll();
+  for (const pattern of origins) {
+    if (!/^https:\/\/[^/\s*]+\/\*$/.test(pattern)) continue;
+    try { await registerHost(pattern); } catch (error) { console.warn("[SEAutocomplete]", error.message); }
+  }
+}
+chrome.runtime.onInstalled?.addListener(restoreHosts);
+chrome.runtime.onStartup?.addListener(restoreHosts);
+
 chrome.action.onClicked.addListener(tab => {
   if (!tab.id || !tab.url || active.has(tab.id)) return;
   const url = new URL(tab.url);
@@ -25,17 +49,13 @@ chrome.action.onClicked.addListener(tab => {
 
 async function activate(tab, url) {
   const pattern = originPattern(url);
+  // request() precisa do gesto original; permissões já concedidas não abrem outro diálogo.
   if (!await chrome.permissions.request({origins: [pattern]})) {
     await badge(tab.id, "OFF", "Domínio não autorizado.");
     return;
   }
 
-  const id = registryId(url.hostname);
-  const config = {id, matches: [pattern], js: ["language.js", "autocomplete.js"],
-    allFrames: true, runAt: "document_idle", persistAcrossSessions: true};
-  const existing = await chrome.scripting.getRegisteredContentScripts({ids: [id]});
-  if (!existing.length) await chrome.scripting.registerContentScripts([config]);
-
+  await registerHost(pattern);
   const target = {tabId: tab.id, allFrames: true};
   await chrome.scripting.executeScript({target, files: ["language.js", "autocomplete.js"]});
   const frames = await chrome.scripting.executeScript({
@@ -44,39 +64,62 @@ async function activate(tab, url) {
   const editors = frames.filter(f => f.result?.origin === url.origin && ID.test(f.result.revision));
   const revisions = new Set(editors.map(f => f.result.revision));
   if (revisions.size !== 1) {
-    await badge(tab.id, "ON", "Abra uma única regra e clique para importar metadados.");
+    await badge(tab.id, "ON", "Domínio autorizado. Abra uma regra para ativar o autocomplete.");
     return;
   }
 
   const frame = editors.find(f => f.result.direct) || editors[0];
-  const {revision} = frame.result;
-  const key = cacheKey(url.origin, revision);
-  if (active.has(key)) return;
-  active.add(key);
+  await capture(tab.id, frame.frameId, url.origin, frame.result.revision, true);
+  await notify(tab.id, frame.result.revision);
+}
 
+// Captura única por revisão; consultas simultâneas aguardam a mesma promise.
+function capture(tabId, frameId, origin, revision, manual = false) {
+  const key = cacheKey(origin, revision);
+  if (inflight.has(key)) return inflight.get(key);
+  const task = captureOnce(tabId, frameId, origin, revision, manual).finally(() => inflight.delete(key));
+  inflight.set(key, task);
+  return task;
+}
+
+async function captureOnce(tabId, frameId, origin, revision, manual) {
+  const key = cacheKey(origin, revision), pattern = originPattern(new URL(origin));
+  const current = await readCache(key), now = Date.now();
+  if (!manual && current?.catalog && current.expiresAt > now) return current;
+  if (current && now - current.attempt < COOLDOWN_MS) {
+    if (current.catalog && current.expiresAt > now) return current;
+    throw new Error("Aguarde um minuto entre capturas.");
+  }
+
+  if (!await chrome.permissions.contains({origins: [pattern]})) throw new Error("Domínio não autorizado.");
+  await chrome.storage.session.set({[key]: {...current, attempt: now}});
+  await trimCache();
+  // Um orçamento de descoberta/exportação por origem a cada minuto; outras revisões tentam somente a fonte local.
+  const budgetKey = "budget:" + origin;
+  const persisted = (await chrome.storage.session.get(budgetKey))[budgetKey] || 0;
+  const last = Math.max(persisted, originBudget.get(origin) || 0);
+  const network = now - last >= COOLDOWN_MS;
+  if (network) {
+    originBudget.set(origin, now);
+    await chrome.storage.session.set({[budgetKey]: now});
+  }
+  await badge(tabId, "...", network ? "Carregando contexto." : "Consultando metadados locais.");
   try {
-    const current = await readCache(key);
-    if (current && Date.now() - current.attempt < COOLDOWN_MS) {
-      await badge(tab.id, current.catalog ? "OK" : "WAIT", "Aguarde um minuto entre capturas manuais.");
-      await notify(tab.id, revision);
-      return;
-    }
-    await chrome.storage.session.set({[key]: {...current, attempt: Date.now()}});
-    await trimCache();
-    await badge(tab.id, "...", "Captura solicitada manualmente.");
     const [result] = await chrome.scripting.executeScript({
-      target: {tabId: tab.id, frameIds: [frame.frameId]}, world: "MAIN",
-      func: acquire, args: [revision, url.origin]
+      target: {tabId, frameIds: [frameId]}, world: "MAIN",
+      func: acquire, args: [revision, origin, network]
     });
     const catalog = await normalize(result?.result, revision);
     if (!await chrome.permissions.contains({origins: [pattern]})) throw new Error("Permissão revogada.");
     const record = {attempt: Date.now(), expiresAt: Date.now() + CACHE_MS, catalog};
     await chrome.storage.session.set({[key]: record});
     await trimCache();
-    await badge(tab.id,catalog.fields.length?"OK":"PAR",catalog.groups.length+" fieldsets, "+catalog.fields.length+" campos. Cache: 20 minutos.");
-    await notify(tab.id, revision);
-  } finally {
-    active.delete(key);
+    await badge(tabId, catalog.fields.length ? "OK" : "PAR",
+      catalog.groups.length+" fieldsets, "+catalog.fields.length+" campos. Cache: 20 minutos.");
+    return record;
+  } catch (error) {
+    await badge(tabId, "PAR", "Metadados indisponíveis. Funções estáticas continuam disponíveis.");
+    throw error;
   }
 }
 
@@ -86,6 +129,7 @@ chrome.permissions.onRemoved.addListener(async p => {
   const ids = scripts.filter(x => x.id.startsWith("seauto-") &&
     x.matches?.some(m => removed.has(m))).map(x => x.id);
   if (ids.length) await chrome.scripting.unregisterContentScripts({ids});
+  originBudget.clear();
   await chrome.storage.session.clear();
 });
 
@@ -113,15 +157,20 @@ async function trimCache() {
 }
 
 async function lookup(msg, sender) {
-  if (!sender.tab?.id || !ID.test(msg.revision)) throw new Error("Contexto inválido.");
+  if (!sender.tab?.id || !Number.isInteger(sender.frameId) || !ID.test(msg.revision)) throw new Error("Contexto inválido.");
   const url = new URL(sender.url);
   if (url.protocol !== "https:" ||
     !await chrome.permissions.contains({origins: [originPattern(url)]})) {
     throw new Error("Domínio não autorizado.");
   }
-  const record = await readCache(cacheKey(url.origin, msg.revision));
+  let record = await readCache(cacheKey(url.origin, msg.revision));
   if (!record?.catalog || record.expiresAt <= Date.now()) {
-    throw new Error("Sem catálogo válido. Se autorizado, clique na extensão para capturar.");
+    const [check] = await chrome.scripting.executeScript({
+      target: {tabId: sender.tab.id, frameIds: [sender.frameId]}, func: () => globalThis.SEAutocomplete?.context() || null
+    });
+    if (check?.result?.origin !== url.origin || check.result.revision !== msg.revision)
+      throw new Error("Contexto da regra não confirmado.");
+    record = await capture(sender.tab.id, sender.frameId, url.origin, msg.revision);
   }
   return {catalog: record.catalog, expiresAt: record.expiresAt};
 }
@@ -136,7 +185,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
 });
 
 // Captura do formulário
-async function acquire(revision, expectedOrigin) {
+async function acquire(revision, expectedOrigin, network = true) {
   const origin = location.origin;
   if (origin !== expectedOrigin) throw new Error("Origem divergente.");
 
@@ -238,7 +287,7 @@ async function acquire(revision, expectedOrigin) {
   }
 
   let error = "";
-  if (!candidates.size) {
+  if (network && !candidates.size) {
     try {
       const url = new URL("/se/form/efms_form_ribbon/form_main_frame.php", origin);
       url.search = new URLSearchParams({action: "2", oidrevisionform: revision, fgresponsiveform: "0", cdprod: "49"});
@@ -275,7 +324,7 @@ async function acquire(revision, expectedOrigin) {
   let encoded = "";
   const form = forms.length===1?forms[0]:null;
 
-  if (entity && !form) {
+  if (network && entity && !form) {
     try {
       if (revOf(window) !== revision) throw new Error("A revisão aberta mudou.");
       const response = await fetch(new URL("/se/form/efms_export/export_form.php", origin), {
@@ -310,6 +359,8 @@ async function acquire(revision, expectedOrigin) {
     } catch (err) {
       error = err.message;
     }
+  } else if(!network && !form) {
+    error = "Somente metadados locais; aguarde o intervalo ou atualize manualmente.";
   } else if(!entity) {
     error = error || "OID da entidade não encontrado.";
   }

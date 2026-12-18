@@ -7,7 +7,7 @@ Extensão independente para o editor original de fórmulas clássico do SoftExpe
 1. Extraia o ZIP.
 2. Abra `edge://extensions` ou `chrome://extensions`.
 3. Ative o modo de desenvolvedor e carregue sem compactação a pasta `extension`.
-4. Abra a janela clássica de uma regra. Clique no ícone da extensão para autorizar o domínio e capturar os metadados da revisão. Nas próximas janelas desse domínio, as sugestões estáticas iniciam automaticamente; o catálogo já capturado é reaproveitado quando disponível.
+4. Abra a janela clássica de uma regra. Clique no ícone da extensão **uma única vez por domínio** e conceda acesso. Nas próximas janelas do mesmo domínio, o autocomplete e a captura de contexto iniciam automaticamente. A permissão e o registro são reaproveitados ao reiniciar o navegador e ao atualizar a extensão. Se revogar o acesso, trocar de domínio, perfil ou reinstalar a extensão, poderá ser necessário conceder acesso novamente. O ícone permanece disponível para atualizar manualmente, respeitando o intervalo de captura.
 
 ## Uso
 
@@ -25,11 +25,11 @@ Em `ACAO`, selecione uma coluna ou referência confirmada no primeiro argumento 
 ## Contexto e requisições
 
 - Usa dados de metadados já carregados no navegador quando há correspondência exata da revisão.
-- Quando não disponíveis, a captura manual reaproveita a sessão autenticada e o mecanismo de exportação SEFORM utilizado no Smart Tools: até uma descoberta GET e um POST de exportação, sem tentativas automáticas.
-- Cache em memória por origem/revisão: 20 minutos. Intervalo mínimo entre capturas manuais: 1 minuto. A expiração não dispara requisições.
+- Quando não disponíveis, a captura ao abrir uma regra reaproveita a sessão autenticada e o mecanismo de exportação SEFORM utilizado no Smart Tools: até uma descoberta GET e um POST de exportação, sem repetição em caso de erro.
+- Cache por origem/revisão na sessão do navegador: 20 minutos. Capturas concorrentes da mesma revisão compartilham o resultado. Há orçamento de uma captura de rede por origem a cada minuto (inclusive capturas manuais); as demais consultam somente os metadados locais. A expiração não dispara requisições por timer.
 - Nada é requisitado ao servidor por tecla ou movimento do cursor; nenhuma integração externa, token, telemetria ou API de IA.
 - O catálogo BPM só é sugerido quando já carregado e relacionado à revisão do formulário. Nenhuma requisição adicional para BPM.
-- O cache do Smart Tools é independente. Instalar ambos é possível, mas cada captura manual é separada.
+- O cache do Smart Tools é independente. Instalar ambos é possível, mas os caches e limites de captura são independentes.
 - A ausência de metadados não impede sugestões de funções estáticas; identificadores desconhecidos não são inventados.
 
 ## Arquivos

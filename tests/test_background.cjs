@@ -6,9 +6,9 @@ const C = require("../extension/catalog.js");
 const {designer} = require("./fixture.json");
 const zip = fs.readFileSync(require.resolve("./fixture.seform")).toString("base64");
 
-function harness({allow=true, bad=false, noEntity=false, outside=false}={}) {
+function harness({allow=true, granted=false, bad=false, noEntity=false, outside=false}={}) {
   const registered = [], calls = [], events = {}, records = {};
-  let now = 1000000;
+  let now = 1000000, authorized = granted && allow;
   const revision = "rev_teste_001";
   const origin = "https://intranet.example";
   const env = {
@@ -16,7 +16,7 @@ function harness({allow=true, bad=false, noEntity=false, outside=false}={}) {
     Uint8Array, atob, Map, Number,
     chrome:{
       action:{onClicked:{addListener:f=>events.click=f},setBadgeText:async()=>{},setTitle:async()=>{}},
-      permissions:{request:async p=>{calls.push(["permission",p]);return allow;},contains:async()=>allow,onRemoved:{addListener:f=>events.removed=f}},
+      permissions:{request:async p=>{calls.push(["permission",p]);authorized=allow;return allow;},contains:async()=>authorized,getAll:async()=>({origins:authorized?["https://intranet.example/*"]:[]}),onRemoved:{addListener:f=>events.removed=async p=>{authorized=false;await f(p);}}},
       storage:{session:{
         get:async key=>key===null?structuredClone(records):{[key]:structuredClone(records[key])},
         set:async entries=>Object.assign(records,structuredClone(entries)),
@@ -26,16 +26,16 @@ function harness({allow=true, bad=false, noEntity=false, outside=false}={}) {
       scripting:{
         getRegisteredContentScripts:async({ids}={})=>registered.filter(x=>!ids||ids.includes(x.id)),
         registerContentScripts:async list=>registered.push(...list),
-        unregisterContentScripts:async()=>{},
+        unregisterContentScripts:async({ids})=>{for (const id of ids) {const n=registered.findIndex(x=>x.id===id);if(n>=0)registered.splice(n,1);}},
         executeScript:async o=>{
           calls.push(["execute",o]);
-          if(o.world==="MAIN")return [{result:noEntity?{designer,entity:"",encoded:"",error:"OID ausente"}:{designer,entity:bad?"outra_entidade":"ent_teste_001",encoded:zip,error:""}}];
+          if(o.world==="MAIN")return [{result:noEntity || !o.args[2]?{designer,entity:"",encoded:"",error:"OID ausente"}:{designer,entity:bad?"outra_entidade":"ent_teste_001",encoded:zip,error:""}}];
           if(o.func)return outside?[]:[{frameId:2,result:{revision,origin,direct:true}}];
           return [];
         }
       },
       tabs:{sendMessage:async()=>{}},
-      runtime:{onMessage:{addListener:f=>events.message=f}}
+      runtime:{onMessage:{addListener:f=>events.message=f},onInstalled:{addListener:f=>events.installed=f},onStartup:{addListener:f=>events.startup=f}}
     }
   };
   vm.createContext(env);
@@ -47,7 +47,7 @@ function harness({allow=true, bad=false, noEntity=false, outside=false}={}) {
   const click=async()=>{await events.click(tab);};
   return {calls,registered,events,request,tab,sender,captures,click,records,env,advance:ms=>now+=ms};
 }
-test("abrir regra não inicia export; ação explícita autoriza e captura",async()=>{
+test("sem autorização, abrir regra não inicia export; primeira ação autoriza e captura",async()=>{
   const h=harness();
   assert.equal((await h.request()).ok,false);
   assert.equal(h.captures(),0);
@@ -71,14 +71,32 @@ test("cliques seguidos não repetem captura; depois de 1 minuto atualiza manualm
   h.advance(60001);await h.click();
   assert.equal(h.captures(),2);
 });
-test("expiração de 20 minutos não inicia uma nova captura",async()=>{
+test("expiração de 20 minutos não dispara timer; nova abertura recaptura automaticamente",async()=>{
   const h=harness();await h.click();
   h.advance(1200001);
-  assert.equal((await h.request()).ok,false);
   assert.equal(h.captures(),1);
-  await h.click();
   assert.equal((await h.request()).ok,true);
   assert.equal(h.captures(),2);
+});
+test("domínio previamente concedido restaura registro sem prompt e carrega contexto sem clique",async()=>{
+  const h=harness({granted:true});
+  await h.events.startup();await h.events.installed();
+  assert.equal(h.registered.length,1);
+  assert.equal(h.registered[0].persistAcrossSessions,true);
+  assert.ok((await h.request()).ok);
+  assert.equal(h.captures(),1);
+  assert.equal(h.calls.filter(c=>c[0]==="permission").length,0);
+});
+test("abertura simultânea da mesma revisão consolida captura",async()=>{
+  const h=harness({granted:true});
+  const result=await Promise.all([h.request(),h.request(),h.request()]);
+  assert.ok(result.every(r=>r.ok));
+  assert.equal(h.captures(),1);
+});
+test("contexto divergente não dispara captura automática",async()=>{
+  const h=harness({granted:true,outside:true});
+  assert.equal((await h.request()).ok,false);
+  assert.equal(h.captures(),0);
 });
 test("sem permissão ou fora do editor, não captura",async()=>{
   for(const opts of [{allow:false},{outside:true}]){
@@ -169,4 +187,22 @@ test("capture preserves geometric and required flags from designer, including bo
   env.payload=data;
   const c=await vm.runInContext('normalize(payload,"rev_teste_001")',env);
   assert.ok(c.groupFields.find(f=>f.column==="parecer")?.parents.includes("fdCadastro"));
+});
+
+test("modo local nunca executa descoberta ou exportação",async()=>{
+  const {env}=harness(),requests=[];
+  const origin="https://intranet.example",location=new URL(origin+"/se/generic/gn_editor/1.0/editor_frame.php?classname=formeditor&oidrevisionform=rev_teste_001&oidentity=ent_teste_001");
+  const document={querySelector:()=>null,querySelectorAll:()=>[]};
+  const window={location,document,frames:[],opener:null,cafeItems:designer.items};window.parent=window.top=window;
+  Object.assign(env,{location,document,window,URLSearchParams,AbortSignal,btoa,fetch:async(...args)=>{requests.push(args);throw Error("unexpected request");}});
+  const data=await vm.runInContext('acquire("rev_teste_001","https://intranet.example",false)',env);
+  assert.equal(requests.length,0);assert.ok(data.designer);assert.equal(data.encoded,"");
+});
+
+test("outra revisão no mesmo minuto não inicia nova captura de rede, nem pelo clique manual",async()=>{
+  const h=harness({granted:true});await h.request();
+  // A fixture contém apenas uma revisão. A segunda falha por divergência, mas deve usar o modo local.
+  await assert.rejects(vm.runInContext('capture(1,2,"https://intranet.example","rev_outra",true)',h.env));
+  const modes=h.calls.filter(x=>x[0]==="execute"&&x[1].world==="MAIN").map(x=>x[1].args[2]);
+  assert.deepEqual(modes,[true,false]);
 });
